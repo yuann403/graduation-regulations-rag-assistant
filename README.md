@@ -5,7 +5,8 @@
 <p align="center">
   <b>把散落在系網、教務處、註冊組的 40 份畢業規章整理成問答系統<br/>
   依「入學學年度 × 學制」回答，每個答案附條文原句與可點回原文的出處<br/>
-  全程本機執行，不需任何付費 API</b>
+  全程本機執行，不需任何付費 API<br/>
+  核心邏輯包成 FastAPI 服務，網頁與 Claude Code（MCP）共用同一套檢索</b>
 </p>
 
 ---
@@ -58,6 +59,8 @@
 | 📑 **可查證的回答** | 固定四段：結論／依據／需繳交文件／辦理處室與期限；「依據」逐條引用原句 |
 | 🔗 **出處逐段列出** | 參考條文列出用到的每一段，連回原始 PDF 或網頁 |
 | 🚫 **不編造** | 規章沒寫的事明確說「未涵蓋」並轉介處室；不存在的表單直接說沒有 |
+| 🌐 **API 服務** | FastAPI 提供 `/query`（完整問答）與 `/search`（只檢索）；網頁只是其中一個 client |
+| 🔌 **MCP 工具** | 在 Claude Code / Desktop 裡直接問規定；由 Claude 決定何時查、查幾次 |
 | 📊 **可量化評估** | 自建 50 題評估集（含對抗性與不可答題），每次改動都能比較前後數字 |
 | 💻 **完全本機** | Ollama `qwen2.5:7b`，免 API key、資料不出本機；可一行設定切換 Claude API |
 
@@ -73,7 +76,14 @@ flowchart LR
         CHK --> IDX["ChromaDB 向量庫<br/>＋ BM25 索引"]
     end
 
-    subgraph ON["線上：回答問題"]
+    subgraph CL["Client"]
+        WEB["Streamlit 網頁"]
+        OTHER["Claude Code / Desktop<br/>（MCP server）"]
+    end
+
+    subgraph ON["線上：FastAPI 服務"]
+        WEB -- "POST /query" --> Q
+        OTHER -- "POST /search<br/>（只檢索）" --> R
         Q["問題 ＋ 學年度/學制"] --> S{"缺學年度？"}
         S -- 是 --> ASK["反問"]
         S -- 否 --> R["混合檢索<br/>硬過濾 ＋ RRF"]
@@ -212,7 +222,9 @@ def group_hits(hits: list) -> list[dict]:
 | **關鍵字檢索** | rank-bm25、jieba ＋ 法規自訂詞典 |
 | **融合** | Reciprocal Rank Fusion、small-to-big 來源合併 |
 | **生成** | Ollama `qwen2.5:7b`；可切換 Anthropic Claude API |
-| **介面** | Streamlit |
+| **服務層** | FastAPI（`/query`、`/search`、`/health`），uvicorn |
+| **MCP** | MCP Python SDK（stdio），工具 `search_regulation` 呼叫 `/search` |
+| **介面** | Streamlit（只呼叫 API） |
 | **評估** | 自建評估腳本：hit@5、recall@5、MRR、要點涵蓋、拒答、幻覺 |
 
 ---
@@ -220,7 +232,7 @@ def group_hits(hits: list) -> list[dict]:
 ## 📦 專案結構
 
 ```
-├── app.py                      # 🖥️ Streamlit 聊天介面
+├── app.py                      # 🖥️ Streamlit 聊天介面（呼叫 API）
 ├── download_sources.py         # ⬇️ 依 sources.csv 下載原始規章
 ├── src/
 │   ├── ingest.py               # 📄 PDF / Markdown → 正規化 Markdown（表格分欄）
@@ -229,7 +241,9 @@ def group_hits(hits: list) -> list[dict]:
 │   ├── retrieve.py             # 🔍 硬過濾 ＋ 混合檢索 ＋ RRF
 │   ├── slots.py                # 🙋 抽學年度／學制、決定是否反問
 │   ├── generate.py             # ✍️ 來源合併、prompt、呼叫 LLM、引用整理
-│   ├── pipeline.py             # 🔗 answer() 主入口
+│   ├── pipeline.py             # 🔗 answer() 主入口、search() 只檢索
+│   ├── api.py                  # 🌐 FastAPI 服務層
+│   ├── mcp_server.py           # 🔌 MCP server（給 Claude Code / Desktop）
 │   ├── evaluate.py             # 📊 檢索層／端到端評估
 │   ├── config.py               # ⚙️ 路徑、模型、檢索參數
 │   └── schema.py               # 🧱 Chunk 資料結構
@@ -290,9 +304,42 @@ python -m src.index
 
 ### 啟動
 
+網頁不自己做檢索與生成，而是呼叫 API，所以要先啟動 API，再開網頁（各開一個終端機）：
+
 ```bash
-streamlit run app.py            # http://localhost:8501（只在本機開放）
+uvicorn src.api:app --port 8000 # API；互動式文件 http://localhost:8000/docs
+streamlit run app.py            # 網頁 http://localhost:8501（只在本機開放）
 ```
+
+API 也可以直接呼叫：
+
+```bash
+curl -X POST localhost:8000/query  -H "Content-Type: application/json" -d '{"question": "外系學分可以抵幾學分？", "year": 112}'
+curl -X POST localhost:8000/search -H "Content-Type: application/json" -d '{"query": "外系學分上限", "year": 112}'
+```
+
+`/query` 走完整流程（缺學年度時回傳 `status: "ask_year"`），`/search` 只回傳合併後的條文與出處，給 MCP 或 agent 當工具、由呼叫端的 LLM 自己組答案。
+
+### 接到 Claude Code（MCP）
+
+`src/mcp_server.py` 把檢索包成 MCP 工具 `search_regulation`，在 Claude Code 或 Claude Desktop 裡就能直接問規定。
+MCP 只做檢索、由 Claude 組答案，不經過 Ollama；用的是 Claude 訂閱的額度，不需要 API key。
+
+```bash
+# API 要先在跑；python 要用裝了套件的環境
+claude mcp add nchu-regs -- <python 路徑> <專案路徑>/src/mcp_server.py
+```
+
+設計上的取捨：
+
+- **只暴露檢索、不暴露生成**：client 端本身就有 LLM，條文交給它組答案即可。
+- **缺學年度就不檢索**：沿用 `slots` 的規則回傳提示，讓 Claude 自己去問使用者，取代網頁手寫的多輪反問。
+- **打 API 而不是直接 import**：bge-m3 只在 API 載入一次，MCP server 很輕、啟動快。
+- 因為由 LLM 決定怎麼呼叫，它可以做到網頁做不到的事，例如「比較 112 和 114 入學的畢業條件」，可以分別帶兩個學年度各查一次再比較。
+
+API 與 MCP 的設計細節見 [技術細節 §6](docs/技術細節.md#6-服務層fastapi-與-mcp)。
+
+或用 Docker 一次啟動 API、網頁與 Ollama：`docker compose up`（第一次要另外執行 `docker compose exec ollama ollama pull qwen2.5:7b` 下載模型）。
 
 命令列：
 

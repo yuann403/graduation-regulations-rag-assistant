@@ -1,5 +1,8 @@
 pymupdf>=1.24
 streamlit
+fastapi
+uvicorn[standard]
+mcp>=2,<3            # MCP server（src/mcp_server.py）
 pydantic>=2
 requests
 chromadb>=1.0

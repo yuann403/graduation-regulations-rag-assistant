@@ -1,0 +1,45 @@
+services:
+  # 檢索 + 生成的 HTTP 服務；網頁、MCP 等 client 都打這裡
+  api:
+    build: .
+    image: nchu-grad-rag          # app 共用這個 image，只建置一次
+    command: ["uvicorn", "src.api:app", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "127.0.0.1:8000:8000"     # 只開給本機；互動式文件 http://localhost:8000/docs
+    environment:
+      OLLAMA_URL: http://ollama:11434
+    depends_on:
+      - ollama
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 30s
+      timeout: 5s
+      start_period: 60s
+
+  # 網頁只負責介面，沿用 api 建好的 image（不另外 build，否則兩個服務會各建一份、多佔約 7GB）
+  app:
+    image: nchu-grad-rag
+    pull_policy: never            # 不要去 Docker Hub 找，用本機 api 建好的
+    ports:
+      - "127.0.0.1:8501:8501"     # 只開給本機；要給區網用改成 "8501:8501"
+    environment:
+      API_URL: http://api:8000
+    depends_on:
+      api:
+        condition: service_healthy
+
+  ollama:
+    image: ollama/ollama
+    volumes:
+      - ollama:/root/.ollama      # 模型存在 volume，重建容器不用重下載
+    # 有 NVIDIA GPU 且裝了 NVIDIA Container Toolkit 時取消註解
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: all
+    #           capabilities: [gpu]
+
+volumes:
+  ollama:

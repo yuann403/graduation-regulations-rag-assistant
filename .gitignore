@@ -26,6 +26,10 @@ venv/
 .vscode/
 .idea/
 .claude/
+# MCP 設定含本機路徑（python 環境、專案位置），各自依 README 設定
+.mcp.json
+# MCP 註冊設定，含本機路徑
+.mcp.json
 
 # 系統檔
 .DS_Store

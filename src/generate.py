@@ -98,19 +98,22 @@ def group_hits(hits: list) -> list[dict]:
     return out
 
 
+def year_scope(c: dict) -> str:
+    yf, yt = c["applicable_year_from"], c["applicable_year_to"]
+    if yf is None and yt is None:
+        return "不分入學學年度"
+    if yt is None:
+        return f"{yf} 學年度(含)以後入學"
+    if yf is None:
+        return f"{yt} 學年度(含)以前入學"
+    return f"{yf}–{yt} 學年度入學" if yf != yt else f"{yf} 學年度入學"
+
+
 def format_context(hits: list) -> str:
     """把檢索結果排成編號的 context。每塊附上文件名、適用範圍、主責、條次與來源網址。"""
     blocks = []
     for i, c in enumerate(group_hits(hits), 1):
-        yf, yt = c["applicable_year_from"], c["applicable_year_to"]
-        if yf is None and yt is None:
-            scope = "不分入學學年度"
-        elif yt is None:
-            scope = f"{yf} 學年度(含)以後入學"
-        elif yf is None:
-            scope = f"{yt} 學年度(含)以前入學"
-        else:
-            scope = f"{yf}–{yt} 學年度入學" if yf != yt else f"{yf} 學年度入學"
+        scope = year_scope(c)
         rev = f"（{c['revision_date']} 修訂）" if c.get("revision_date") and "-" not in c["revision_date"] else ""
         blocks.append(
             f'<source id="{i}">\n'

@@ -1,4 +1,5 @@
 """路徑與參數集中管理。"""
+import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -38,7 +39,8 @@ TOP_K = 5
 ENV_FILE = ROOT / ".env"
 # "ollama"：本機開源模型（免費、不需 key）；"claude"：Anthropic API（需 .env 的 key）
 LLM_PROVIDER = "ollama"
-OLLAMA_URL = "http://localhost:11434"
+# Docker 裡 localhost 指的是容器自己，用環境變數改成 ollama 服務或 host.docker.internal
+OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434")
 OLLAMA_MODEL = "qwen2.5:7b"
 OLLAMA_NUM_CTX = 8192           # 預設 4096 不夠放 5 段條文，會被默默截掉
 OLLAMA_NUM_PREDICT = 1024       # 輸出上限：正常回答 200–550 tokens；7B 偶爾無限重複「無」，沒上限會卡到逾時
