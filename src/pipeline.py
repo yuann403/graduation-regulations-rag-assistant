@@ -61,6 +61,24 @@ def select_hits(hits: list, k: int) -> list:
     return out
 
 
+def to_sources(hits: list) -> list[dict]:
+    """與 context 的 <source id> 同一套編號：同一節的多塊已合併。"""
+    from src.generate import group_hits, year_scope
+
+    return [{"n": i, "chunk_id": g["chunk_ids"][0], "chunk_ids": g["chunk_ids"], "title": g["title"],
+             "article_no": g["section"], "level": g["level"], "scope": year_scope(g),
+             "programs": g["applicable_program"], "office": g["responsible_office"], "url": g["source_url"],
+             "parts": g["parts"]} for i, g in enumerate(group_hits(hits), 1)]
+
+
+def search(query: str, year: int | None, program: str = "碩士班", k: int = GEN_TOP_K) -> list[dict]:
+    """只檢索、不生成：給 API 的 /search 與之後的 MCP tool 用（由呼叫端的 LLM 自己組答案）。
+
+    year=None 時不做學年度過濾；該不該先問學年度由呼叫端決定。
+    """
+    return to_sources(select_hits(get_retriever().search(query, year, program, k * 2), k))
+
+
 def answer(question: str, ui_year: int | None = None, ui_program: str | None = None,
            k: int = GEN_TOP_K, dry: bool = False) -> Answer:
     s = slot_mod.extract(question, ui_year, ui_program)
@@ -69,12 +87,7 @@ def answer(question: str, ui_year: int | None = None, ui_program: str | None = N
         return Answer(status="ask_year", text=slot_mod.ask_year_message(s), **base)
 
     hits = select_hits(get_retriever().search(question, s.year, s.program, k * 2), k)
-    from src.generate import group_hits
-
-    # 與 context 的 <source id> 同一套編號：同一節的多塊已合併
-    sources = [{"n": i, "chunk_id": g["chunk_ids"][0], "chunk_ids": g["chunk_ids"], "title": g["title"],
-                "article_no": g["section"], "office": g["responsible_office"], "url": g["source_url"],
-                "parts": g["parts"]} for i, g in enumerate(group_hits(hits), 1)]
+    sources = to_sources(hits)
     if dry:
         from src.generate import SYSTEM_PROMPT, format_user
 

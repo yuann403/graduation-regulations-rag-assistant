@@ -1,0 +1,18 @@
+.git
+.env
+.venv
+venv
+**/__pycache__
+*.pyc
+.claude
+.vscode
+.idea
+docs
+eval
+流程.md
+
+# 在映像檔裡重建，不帶本機的
+data/chroma
+data/bm25.pkl
+data/review
+data/raw/*.pdf

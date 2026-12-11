@@ -1,22 +1,27 @@
 """Streamlit 聊天介面。
 
-用法:
+用法（先啟動 API，再開網頁）:
+    uvicorn src.api:app --port 8000
     streamlit run app.py
 
-側欄選入學學年度與學制 → 對應 pipeline.answer(ui_year, ui_program)。
-問句裡寫的學年度（「我112入學…」）優先於側欄。
-系統反問學年度時，直接回「112」或「我是112入學的」，會自動用原本的問題重新回答。
+網頁只負責介面，檢索與生成都交給 API 的 POST /query（見 src/api.py）。
+側欄選入學學年度與學制 → 請求的 year、program。問句裡寫的學年度（「我112入學…」）優先於側欄。
+系統反問學年度時，直接回「112」或「我是112入學的」，會自動用原本的問題重新回答；
+這段多輪狀態存在網頁的 session_state，API 本身是無狀態的。
 """
 from __future__ import annotations
 
+import os
 import re
 import time
 
 import requests
 import streamlit as st
 
-from src.config import LLM_PROVIDER, OLLAMA_MODEL, OLLAMA_URL
 from src.slots import extract
+
+API_URL = os.environ.get("API_URL", "http://localhost:8000")
+QUERY_TIMEOUT = 330         # 比 config.OLLAMA_TIMEOUT（300 秒）多一點，讓 API 先回報逾時
 
 st.set_page_config(page_title="中興資管碩士班 畢業規定查詢", page_icon="🎓", layout="centered")
 
@@ -37,25 +42,14 @@ def tidy(text: str) -> str:
     return RE_HEADING.sub(r"\n\n**\1**\n\n", text)   # 前後空行：小標自成一段，不和下一行黏在一起
 
 
-# ---------------------------------------------------------------- 資源（只載一次）
-@st.cache_resource(show_spinner="載入檢索模型（第一次約 10 秒）…")
-def load_pipeline():
-    from src import pipeline
-
-    pipeline.get_retriever()          # 預先載入 bge-m3、Chroma、BM25
-    return pipeline
-
-
+# ---------------------------------------------------------------- API
 @st.cache_data(ttl=30, show_spinner=False)
-def ollama_status() -> tuple[bool, str]:
+def api_status() -> tuple[bool, str]:
     try:
-        r = requests.get(f"{OLLAMA_URL}/api/tags", timeout=2)
-        names = [m["name"] for m in r.json().get("models", [])]
-        if OLLAMA_MODEL not in names:
-            return False, f"Ollama 有在跑，但沒有 {OLLAMA_MODEL}（請執行 ollama pull {OLLAMA_MODEL}）"
-        return True, f"{OLLAMA_MODEL} 就緒"
+        llm = requests.get(f"{API_URL}/health", timeout=3).json()["llm"]
     except requests.RequestException:
-        return False, "連不到 Ollama，請先開啟 Ollama"
+        return False, f"連不到 API（{API_URL}），請先執行 uvicorn src.api:app --port 8000"
+    return llm["ok"], llm["message"]
 
 
 # ---------------------------------------------------------------- 側欄
@@ -67,11 +61,8 @@ with st.sidebar:
     ui_program = st.radio("學制", ["碩士班", "碩專班"], horizontal=True)
 
     st.divider()
-    if LLM_PROVIDER == "ollama":
-        ok, msg = ollama_status()
-        (st.success if ok else st.error)(msg, icon="✅" if ok else "⚠️")
-    else:
-        st.info("LLM：Claude API", icon="☁️")
+    ok, msg = api_status()
+    (st.success if ok else st.error)(msg, icon="✅" if ok else "⚠️")
     show_debug = st.toggle("顯示檢索細節", value=False, help="顯示每個來源的 chunk_id，除錯用")
     if st.button("清除對話", use_container_width=True):
         st.session_state.messages = []
@@ -109,20 +100,27 @@ def render_meta(meta: dict) -> None:
 
 
 def run(question: str, year: int | None, from_reply: bool = False) -> dict:
-    pipeline = load_pipeline()
     t0 = time.time()
     try:
-        a = pipeline.answer(question, ui_year=year, ui_program=ui_program)
-    except RuntimeError as e:          # Ollama 沒開、沒有 key 等
-        return {"content": f"⚠️ {e}", "meta": {}}
-    year_source = "reply" if from_reply and a.year_source == "ui" else a.year_source
-    meta = {"status": a.status, "year": a.year, "program": a.program, "year_source": year_source,
-            "sources": a.sources, "secs": time.time() - t0}
-    if a.status == "ask_year":
+        r = requests.post(f"{API_URL}/query", timeout=QUERY_TIMEOUT,
+                          json={"question": question, "year": year, "program": ui_program})
+    except requests.ConnectionError:
+        return {"content": f"⚠️ 連不到 API（{API_URL}），請先執行 uvicorn src.api:app --port 8000", "meta": {}}
+    except requests.Timeout:
+        return {"content": f"⚠️ API 超過 {QUERY_TIMEOUT} 秒沒有回應", "meta": {}}
+    if r.status_code != 200:           # 503：Ollama 沒開、逾時、沒有 key 等
+        is_json = r.headers.get("content-type", "").startswith("application/json")
+        detail = r.json().get("detail", r.text) if is_json else r.text
+        return {"content": f"⚠️ API 錯誤（{r.status_code}）：{detail}", "meta": {}}
+    a = r.json()
+    year_source = "reply" if from_reply and a["year_source"] == "ui" else a["year_source"]
+    meta = {"status": a["status"], "year": a["year"], "program": a["program"], "year_source": year_source,
+            "sources": a["sources"], "secs": time.time() - t0}
+    if a["status"] == "ask_year":
         st.session_state.pending = question
     else:
         st.session_state.pending = None
-    return {"content": a.text, "meta": meta}
+    return {"content": a["text"], "meta": meta}
 
 
 # ---------------------------------------------------------------- 主畫面
